@@ -581,6 +581,7 @@
       </div>
       <div class="top-right">
         <span class="status-chip"><span class="pulse-dot"></span><span id="modeBadge">Initializing Core...</span></span>
+        <a href="/" style="text-decoration:none;"><button class="sec">Open Employee Chatbox</button></a>
         <a href="/api/export/csv" style="text-decoration:none;"><button class="sec">⬇ Export CSV</button></a>
       </div>
     </header>
@@ -592,6 +593,7 @@
         <button class="nav-node" data-station="redteam" onclick="moveToStation('redteam')">🎯 03. Red-Team Arena</button>
         <button class="nav-node" data-station="policy" onclick="moveToStation('policy')">⚙️ 04. Policy Matrix</button>
         <button class="nav-node" data-station="sdk" onclick="moveToStation('sdk')">🔌 05. Gateway SDK</button>
+        <button class="nav-node" data-station="vault" onclick="moveToStation('vault');loadDocuments()">📚 Knowledge Vault</button>
       </div>
       <div class="camera-hint" id="cameraStatus" onclick="advanceNextStation()">🎥 Sector 01 — Frontal Core (Click 3D Core or here to jump →)</div>
     </div>
@@ -691,6 +693,18 @@
           <div class="station-footer">
             <button onclick="moveToStation('forensics')">Fly to Station 02: Entropy Lab →</button>
           </div>
+        </div>
+      </section>
+
+      <section class="station-view" id="station-vault">
+        <div class="card-3d">
+          <h3>📚 Knowledge Vault</h3>
+          <p style="color:var(--muted);font-size:.85rem;">Upload approved organizational text documents for grounded employee answers. Uploads are scanned for indirect prompt injection before storage.</p>
+          <form id="docUploadForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:16px 0;">
+            <input id="docFile" type="file" accept=".txt,.md,.csv,.json,.html,text/plain,text/markdown,text/csv,application/json" required />
+            <button type="submit">Upload Document</button><span id="docUploadStatus" style="color:var(--muted);"></span>
+          </form>
+          <div id="docList" style="display:grid;gap:9px;"></div>
         </div>
       </section>
 
@@ -807,7 +821,7 @@
     let mouseNorm = { x: 0, y: 0 };
     let corePulseBoost = 0;
 
-    const STATION_ORDER = ['console', 'forensics', 'redteam', 'policy', 'sdk'];
+    const STATION_ORDER = ['console', 'forensics', 'redteam', 'policy', 'sdk', 'vault'];
     let activeStation = 'console';
 
     const CAMERA_SECTORS = {
@@ -1346,6 +1360,39 @@ console.log(data.decision, data.risk_score, data.reply);`,
       navigator.clipboard.writeText(document.getElementById('sdkCodeBlock').textContent);
       showToast('SDK snippet copied to clipboard!');
     }
+
+    async function loadDocuments() {
+      const target = document.getElementById('docList');
+      try {
+        const res = await fetch('/api/docs');
+        const data = await res.json();
+        target.replaceChildren();
+        (data.documents || []).forEach(doc => {
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px;border:1px solid var(--border);border-radius:10px;background:rgba(15,13,20,.65)';
+          const label = document.createElement('span');
+          label.textContent = `${doc.filename} · ${doc.characters} characters`;
+          const del = document.createElement('button');
+          del.className = 'alert'; del.textContent = 'Delete';
+          del.onclick = async () => { await fetch(`/api/docs/${doc.id}`, {method:'DELETE'}); loadDocuments(); };
+          row.append(label, del); target.append(row);
+        });
+        if (!data.documents?.length) target.textContent = 'No documents uploaded yet.';
+      } catch { target.textContent = 'Could not load documents.'; }
+    }
+    document.getElementById('docUploadForm').addEventListener('submit', async event => {
+      event.preventDefault();
+      const file = document.getElementById('docFile').files[0];
+      const status = document.getElementById('docUploadStatus');
+      if (!file) return;
+      const form = new FormData(); form.append('file', file); status.textContent = 'Scanning and uploading…';
+      try {
+        const res = await fetch('/api/docs', {method:'POST', body:form});
+        const result = await res.json();
+        if (!res.ok) throw new Error(typeof result.detail === 'string' ? result.detail : result.detail?.message || 'Upload rejected');
+        status.textContent = 'Uploaded successfully'; document.getElementById('docUploadForm').reset(); loadDocuments();
+      } catch (error) { status.textContent = error.message; }
+    });
 
     init3DScene();
     attach3DCardTilt();

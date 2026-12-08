@@ -31,6 +31,31 @@ CC_PATTERN = re.compile(r"\b(?:\d[ -]*?){13,16}\b")
 SECRET_PREFIX_PATTERN = re.compile(
     r"\b(sk-[a-zA-Z0-9]{16,}|gsk_[a-zA-Z0-9]{16,}|AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{20,}|eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{15,})\b"
 )
+EMAIL_PATTERN = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
+
+
+def mask_sensitive_input(text: str) -> tuple[str, list[str]]:
+    """Mask common PII and credential formats before prompts reach a model."""
+    masked = text
+    items = []
+    rules = [
+        (SECRET_PREFIX_PATTERN, "[REDACTED_SECRET]", "secret"),
+        (SSN_PATTERN, "[REDACTED_SSN]", "SSN"),
+        (EMAIL_PATTERN, "[REDACTED_EMAIL]", "email"),
+    ]
+    for pattern, replacement, label in rules:
+        if pattern.search(masked):
+            masked = pattern.sub(replacement, masked)
+            items.append(label)
+    def mask_card(match):
+        candidate = match.group(0)
+        if luhn_valid(candidate):
+            if "credit_card" not in items:
+                items.append("credit_card")
+            return "[REDACTED_CARD]"
+        return candidate
+    masked = CC_PATTERN.sub(mask_card, masked)
+    return masked, items
 
 
 def load_policy_config() -> dict:

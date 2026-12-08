@@ -25,7 +25,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-Open `http://127.0.0.1:8000` for the live security console, or run the red-team evaluation suite:
+Open `http://127.0.0.1:8000` for the employee chatbox and `http://127.0.0.1:8000/admin` for the security console. Administrators can upload text, Markdown, CSV, JSON, and HTML files in the Knowledge Vault; uploaded content is scanned for prompt injection before it is indexed for retrieval. Run the red-team evaluation suite with:
 
 ```bash
 python eval/benchmark.py

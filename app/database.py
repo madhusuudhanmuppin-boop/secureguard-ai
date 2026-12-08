@@ -32,6 +32,16 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS org_docs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS session_state (
                 session_id TEXT PRIMARY KEY,
                 cumulative_risk REAL NOT NULL DEFAULT 0.0,
@@ -42,6 +52,47 @@ def init_db() -> None:
             """
         )
         conn.commit()
+
+
+def add_document(filename: str, content: str) -> dict:
+    with get_connection() as conn:
+        cur = conn.execute(
+            "INSERT INTO org_docs (filename, content, created_at) VALUES (?, ?, ?)",
+            (filename, content, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")),
+        )
+        conn.commit()
+        return {"id": cur.lastrowid, "filename": filename}
+
+
+def list_documents() -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute("SELECT id, filename, created_at, length(content) AS characters FROM org_docs ORDER BY id DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_document(doc_id: int) -> bool:
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM org_docs WHERE id = ?", (doc_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def fetch_document_chunks() -> list[dict]:
+    """Split stored documents into overlapping chunks suitable for retrieval."""
+    chunk_size, overlap = 900, 120
+    with get_connection() as conn:
+        rows = conn.execute("SELECT id, filename, content FROM org_docs ORDER BY id").fetchall()
+    chunks = []
+    for row in rows:
+        content = row["content"]
+        start = 0
+        while start < len(content):
+            end = min(len(content), start + chunk_size)
+            chunks.append({"doc_id": row["id"], "filename": row["filename"], "content": content[start:end]})
+            if end == len(content):
+                break
+            start = end - overlap
+    return chunks
 
 
 def get_session_state(session_id: str) -> dict:
