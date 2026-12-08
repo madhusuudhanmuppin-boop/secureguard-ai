@@ -1,0 +1,26 @@
+{
+  "gateway": {
+    "name": "SecureGuard AI",
+    "version": "1.0.0",
+    "block_threshold": 0.65,
+    "redact_output_secrets": true
+  },
+  "rails": {
+    "prompt_injection": {
+      "enabled": true,
+      "weight": 0.95
+    },
+    "jailbreak_override": {
+      "enabled": true,
+      "weight": 0.90
+    },
+    "pii_detection": {
+      "enabled": true,
+      "weight": 0.80
+    },
+    "tool_abuse": {
+      "enabled": true,
+      "weight": 0.85
+    }
+  }
+}
