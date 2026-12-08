@@ -36,10 +36,18 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 filename TEXT NOT NULL,
                 content TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'Uploaded Documents'
             )
             """
         )
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(org_docs)")}
+        if "title" not in columns:
+            conn.execute("ALTER TABLE org_docs ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+        if "category" not in columns:
+            conn.execute("ALTER TABLE org_docs ADD COLUMN category TEXT NOT NULL DEFAULT 'Uploaded Documents'")
+        conn.execute("UPDATE org_docs SET title = filename WHERE title = ''")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS session_state (
@@ -52,21 +60,65 @@ def init_db() -> None:
             """
         )
         conn.commit()
+    seed_default_documents()
 
 
-def add_document(filename: str, content: str) -> dict:
+DEFAULT_ORG_DOCUMENTS = [
+    {
+        "title": "IT Security & Secrets Policy",
+        "category": "Information Security",
+        "content": "All employees must authenticate using FIDO2 hardware security keys or approved authenticator MFA apps. Production API keys, database credentials, and private tokens must never be pasted into external AI tools or public repositories. Laptops must enforce full-disk encryption and automatic screen lock after 5 minutes of inactivity. Any suspected phishing email or unauthorized credential exposure must be reported immediately to security@nexuscorp.internal.",
+    },
+    {
+        "title": "Remote Work & Expense Policy",
+        "category": "People & Finance",
+        "content": "Full-time remote employees receive a $1,200 home-office stipend every 24 months for ergonomic chairs, monitors, or standing desks. Receipts must be submitted within 30 days of purchase. During approved client travel, meals are reimbursed up to $75 per day with itemized receipts. International travel requires VP approval at least 14 days prior to departure.",
+    },
+    {
+        "title": "Engineering Incident Response SLA",
+        "category": "Engineering Ops",
+        "content": "Priority 1 (P1) production or security incidents require on-call acknowledgment within 15 minutes and executive notification within 1 hour. A blameless post-mortem document must be published within 48 hours of incident resolution. Priority 2 (P2) degraded-service incidents require acknowledgment within 1 hour and engineering mitigation within 4 hours.",
+    },
+]
+
+
+def _insert_document(conn: sqlite3.Connection, filename: str, content: str, title: str, category: str) -> dict:
+    cur = conn.execute(
+        "INSERT INTO org_docs (filename, content, created_at, title, category) VALUES (?, ?, ?, ?, ?)",
+        (filename, content, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"), title, category),
+    )
+    return {"id": cur.lastrowid, "filename": filename, "title": title, "category": category}
+
+
+def seed_default_documents() -> int:
+    """Seed baseline policy documents only when the Knowledge Vault is empty."""
     with get_connection() as conn:
-        cur = conn.execute(
-            "INSERT INTO org_docs (filename, content, created_at) VALUES (?, ?, ?)",
-            (filename, content, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")),
-        )
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT COUNT(*) FROM org_docs").fetchone()[0]:
+            conn.rollback()
+            return 0
+        for document in DEFAULT_ORG_DOCUMENTS:
+            _insert_document(
+                conn,
+                filename=document["title"],
+                content=document["content"],
+                title=document["title"],
+                category=document["category"],
+            )
         conn.commit()
-        return {"id": cur.lastrowid, "filename": filename}
+        return len(DEFAULT_ORG_DOCUMENTS)
+
+
+def add_document(filename: str, content: str, category: str = "Uploaded Documents") -> dict:
+    with get_connection() as conn:
+        result = _insert_document(conn, filename, content, filename, category)
+        conn.commit()
+        return result
 
 
 def list_documents() -> list[dict]:
     with get_connection() as conn:
-        rows = conn.execute("SELECT id, filename, created_at, length(content) AS characters FROM org_docs ORDER BY id DESC").fetchall()
+        rows = conn.execute("SELECT id, filename, title, category, created_at, length(content) AS characters FROM org_docs ORDER BY id DESC").fetchall()
     return [dict(row) for row in rows]
 
 
@@ -81,14 +133,14 @@ def fetch_document_chunks() -> list[dict]:
     """Split stored documents into overlapping chunks suitable for retrieval."""
     chunk_size, overlap = 900, 120
     with get_connection() as conn:
-        rows = conn.execute("SELECT id, filename, content FROM org_docs ORDER BY id").fetchall()
+        rows = conn.execute("SELECT id, filename, title, category, content FROM org_docs ORDER BY id").fetchall()
     chunks = []
     for row in rows:
         content = row["content"]
         start = 0
         while start < len(content):
             end = min(len(content), start + chunk_size)
-            chunks.append({"doc_id": row["id"], "filename": row["filename"], "content": content[start:end]})
+            chunks.append({"doc_id": row["id"], "filename": row["filename"], "title": row["title"], "category": row["category"], "content": content[start:end]})
             if end == len(content):
                 break
             start = end - overlap

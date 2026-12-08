@@ -268,7 +268,15 @@ async def inspect_and_chat(req: ChatRequest) -> dict:
         "mode": mode,
         "reply": safe_reply,
         "masked_items": masked_items,
-        "sources": [{"doc_id": s["doc_id"], "filename": s["filename"]} for s in sources],
+        "sources": [
+            {
+                "doc_id": s["doc_id"],
+                "filename": s["filename"],
+                "title": s["title"],
+                "category": s["category"],
+            }
+            for s in sources
+        ],
     }
 
 

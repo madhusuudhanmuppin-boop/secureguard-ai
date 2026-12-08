@@ -1371,7 +1371,7 @@ console.log(data.decision, data.risk_score, data.reply);`,
           const row = document.createElement('div');
           row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px;border:1px solid var(--border);border-radius:10px;background:rgba(15,13,20,.65)';
           const label = document.createElement('span');
-          label.textContent = `${doc.filename} · ${doc.characters} characters`;
+          label.textContent = `${doc.title || doc.filename} · ${doc.category || 'Uploaded Documents'} · ${doc.characters} characters`;
           const del = document.createElement('button');
           del.className = 'alert'; del.textContent = 'Delete';
           del.onclick = async () => { await fetch(`/api/docs/${doc.id}`, {method:'DELETE'}); loadDocuments(); };
