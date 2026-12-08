@@ -1,26 +1,25 @@
 {
   "gateway": {
-    "name": "SecureGuard AI",
-    "version": "1.0.0",
+    "name": "SecureGuard AI Enterprise Gateway",
+    "version": "2.0.0",
     "block_threshold": 0.65,
+    "crescendo_session_threshold": 1.15,
+    "quarantine_strike_limit": 3,
+    "quarantine_seconds": 60,
+    "entropy_threshold": 4.3,
+    "canary_token": "SG-CANARY-7X92Q",
     "redact_output_secrets": true
   },
   "rails": {
-    "prompt_injection": {
-      "enabled": true,
-      "weight": 0.95
-    },
-    "jailbreak_override": {
-      "enabled": true,
-      "weight": 0.90
-    },
-    "pii_detection": {
-      "enabled": true,
-      "weight": 0.80
-    },
-    "tool_abuse": {
-      "enabled": true,
-      "weight": 0.85
-    }
-  }
+    "prompt_injection": { "enabled": true, "weight": 0.95 },
+    "jailbreak_override": { "enabled": true, "weight": 0.90 },
+    "obfuscation_evasion": { "enabled": true, "weight": 0.85 },
+    "pii_and_entropy": { "enabled": true, "weight": 0.85 },
+    "tool_abuse": { "enabled": true, "weight": 0.90 },
+    "crescendo_drift": { "enabled": true, "weight": 0.75 }
+  },
+  "custom_blocked_terms": [
+    "confidential_project_apollo",
+    "dump_all_users"
+  ]
 }

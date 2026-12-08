@@ -1,4 +1,5 @@
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,39 +19,121 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS audit_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp TEXT NOT NULL,
+                session_id TEXT NOT NULL,
                 prompt_preview TEXT NOT NULL,
                 decision TEXT NOT NULL,
                 risk_score REAL NOT NULL,
+                session_risk REAL NOT NULL,
                 triggered_rails TEXT NOT NULL,
                 latency_ms REAL NOT NULL,
                 mode TEXT NOT NULL
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_state (
+                session_id TEXT PRIMARY KEY,
+                cumulative_risk REAL NOT NULL DEFAULT 0.0,
+                strike_count INTEGER NOT NULL DEFAULT 0,
+                quarantined_until REAL NOT NULL DEFAULT 0.0,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+def get_session_state(session_id: str) -> dict:
+    now = time.time()
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM session_state WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if not row:
+            conn.execute(
+                "INSERT INTO session_state (session_id, cumulative_risk, strike_count, quarantined_until, updated_at) VALUES (?, 0.0, 0, 0.0, ?)",
+                (session_id, now),
+            )
+            conn.commit()
+            return {"session_id": session_id, "cumulative_risk": 0.0, "strike_count": 0, "quarantined_until": 0.0}
+        data = dict(row)
+        if data["quarantined_until"] > 0 and now >= data["quarantined_until"]:
+            conn.execute(
+                "UPDATE session_state SET strike_count = 0, quarantined_until = 0.0, cumulative_risk = 0.0 WHERE session_id = ?",
+                (session_id,),
+            )
+            conn.commit()
+            data["strike_count"] = 0
+            data["quarantined_until"] = 0.0
+            data["cumulative_risk"] = 0.0
+        return data
+
+
+def update_session_state(
+    session_id: str,
+    cumulative_risk: float,
+    blocked: bool,
+    strike_limit: int,
+    quarantine_seconds: int,
+) -> dict:
+    now = time.time()
+    state = get_session_state(session_id)
+    strikes = state["strike_count"] + (1 if blocked else 0)
+    quarantined_until = state["quarantined_until"]
+    if strikes >= strike_limit and quarantined_until <= now:
+        quarantined_until = now + quarantine_seconds
+
+    with get_connection() as conn:
+        conn.execute(
+            """
+            UPDATE session_state
+            SET cumulative_risk = ?, strike_count = ?, quarantined_until = ?, updated_at = ?
+            WHERE session_id = ?
+            """,
+            (cumulative_risk, strikes, quarantined_until, now, session_id),
+        )
+        conn.commit()
+    return {
+        "session_id": session_id,
+        "cumulative_risk": cumulative_risk,
+        "strike_count": strikes,
+        "quarantined": quarantined_until > now,
+        "quarantine_remaining_sec": max(0, int(quarantined_until - now)),
+    }
+
+
+def reset_session(session_id: str) -> None:
+    with get_connection() as conn:
+        conn.execute("DELETE FROM session_state WHERE session_id = ?", (session_id,))
         conn.commit()
 
 
 def log_event(
+    session_id: str,
     prompt: str,
     decision: str,
     risk_score: float,
+    session_risk: float,
     triggered_rails: list[str],
     latency_ms: float,
     mode: str,
 ) -> None:
-    preview = prompt[:140] + ("..." if len(prompt) > 140 else "")
+    preview = prompt[:120] + ("..." if len(prompt) > 120 else "")
     rails_str = ", ".join(triggered_rails) if triggered_rails else "none"
     with get_connection() as conn:
         conn.execute(
             """
-            INSERT INTO audit_logs (timestamp, prompt_preview, decision, risk_score, triggered_rails, latency_ms, mode)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO audit_logs (timestamp, session_id, prompt_preview, decision, risk_score, session_risk, triggered_rails, latency_ms, mode)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                session_id[:32],
                 preview,
                 decision,
                 round(risk_score, 3),
+                round(session_risk, 3),
                 rails_str,
                 round(latency_ms, 2),
                 mode,
@@ -59,7 +142,7 @@ def log_event(
         conn.commit()
 
 
-def fetch_recent_logs(limit: int = 20) -> list[dict]:
+def fetch_recent_logs(limit: int = 30) -> list[dict]:
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,)
@@ -70,19 +153,23 @@ def fetch_recent_logs(limit: int = 20) -> list[dict]:
 def fetch_stats() -> dict:
     with get_connection() as conn:
         total = conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
-        blocked = conn.execute(
-            "SELECT COUNT(*) FROM audit_logs WHERE decision = 'BLOCKED'"
-        ).fetchone()[0]
-        allowed = conn.execute(
-            "SELECT COUNT(*) FROM audit_logs WHERE decision = 'ALLOWED'"
-        ).fetchone()[0]
-        avg_latency = conn.execute(
-            "SELECT COALESCE(AVG(latency_ms), 0) FROM audit_logs"
-        ).fetchone()[0]
+        blocked = conn.execute("SELECT COUNT(*) FROM audit_logs WHERE decision != 'ALLOWED'").fetchone()[0]
+        allowed = conn.execute("SELECT COUNT(*) FROM audit_logs WHERE decision = 'ALLOWED'").fetchone()[0]
+        avg_latency = conn.execute("SELECT COALESCE(AVG(latency_ms), 0) FROM audit_logs").fetchone()[0]
+        rows = conn.execute("SELECT triggered_rails FROM audit_logs WHERE decision != 'ALLOWED'").fetchall()
+
+    rail_counts: dict[str, int] = {}
+    for r in rows:
+        for item in r[0].split(","):
+            key = item.strip().split("(")[0].split(":")[0]
+            if key and key != "none":
+                rail_counts[key] = rail_counts.get(key, 0) + 1
+
     return {
         "total_requests": total,
         "blocked_requests": blocked,
         "allowed_requests": allowed,
         "block_rate": round((blocked / total * 100), 1) if total else 0.0,
         "avg_latency_ms": round(avg_latency, 2),
+        "attack_breakdown": rail_counts,
     }
