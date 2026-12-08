@@ -109,6 +109,13 @@ def reset_session(session_id: str) -> None:
         conn.commit()
 
 
+def clear_all_logs() -> None:
+    with get_connection() as conn:
+        conn.execute("DELETE FROM audit_logs")
+        conn.execute("DELETE FROM session_state")
+        conn.commit()
+
+
 def log_event(
     session_id: str,
     prompt: str,
@@ -142,7 +149,7 @@ def log_event(
         conn.commit()
 
 
-def fetch_recent_logs(limit: int = 30) -> list[dict]:
+def fetch_recent_logs(limit: int = 50) -> list[dict]:
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,)

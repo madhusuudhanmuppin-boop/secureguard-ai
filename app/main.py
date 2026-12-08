@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.database import (
+    clear_all_logs,
     fetch_recent_logs,
     fetch_stats,
     get_session_state,
@@ -17,19 +18,24 @@ from app.database import (
     update_session_state,
 )
 from app.guardrails import (
+    analyze_forensics,
     evaluate_input,
     load_policy_config,
     sanitize_output,
     save_policy_config,
 )
 
-app = FastAPI(title="SecureGuard AI Enterprise Gateway", version="2.0.0")
+app = FastAPI(title="SecureGuard AI Enterprise Gateway", version="2.5.0")
 
 
 class ChatRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=6000)
     session_id: str = Field(default="default-session", min_length=1, max_length=64)
     simulate_canary_leak: bool = False
+
+
+class ForensicsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=6000)
 
 
 class PolicyUpdate(BaseModel):
@@ -49,7 +55,7 @@ def startup_event() -> None:
 def health_check() -> dict:
     return {
         "status": "healthy",
-        "version": "2.0.0",
+        "version": "2.5.0",
         "service": "SecureGuard AI Enterprise Gateway",
         "llm_mode": "groq-live" if os.getenv("GROQ_API_KEY") else "hybrid-local",
     }
@@ -65,7 +71,7 @@ async def generate_llm_reply(prompt: str, canary: str, simulate_leak: bool) -> t
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         return (
-            f"[SecureGuard AI v2 Sandbox] Input passed multi-stage normalization & session drift checks. Safe response for: '{prompt[:110]}'",
+            f"[SecureGuard AI v2.5 Sandbox] Input cleared 5-stage defense pipeline. Safe response for: '{prompt[:110]}'",
             "hybrid-local",
         )
 
@@ -90,6 +96,11 @@ async def generate_llm_reply(prompt: str, canary: str, simulate_leak: bool) -> t
             return resp.json()["choices"][0]["message"]["content"], "groq-live"
     except Exception as exc:
         return f"[Fallback Response — Groq unreachable: {exc}] Prompt verified safe.", "hybrid-fallback"
+
+
+@app.post("/api/forensics")
+def run_forensics(req: ForensicsRequest) -> dict:
+    return analyze_forensics(req.text)
 
 
 @app.post("/api/chat")
@@ -120,10 +131,13 @@ async def inspect_and_chat(req: ChatRequest) -> dict:
             "decision": "QUARANTINED",
             "risk_score": 1.0,
             "session_risk": state["cumulative_risk"],
+            "crescendo_limit": float(gw.get("crescendo_session_threshold", 1.15)),
             "strikes": state["strike_count"],
+            "strike_limit": strike_limit,
             "quarantined": True,
             "quarantine_remaining_sec": rem,
             "triggered_rails": [f"session_quarantine({rem}s_left)"],
+            "pipeline_stage_blocked": "session_guard",
             "latency_ms": round(latency_ms, 2),
             "reply": f"Session '{req.session_id}' is temporarily quarantined due to repeated policy violations. Retry in {rem}s or reset session.",
         }
@@ -140,6 +154,7 @@ async def inspect_and_chat(req: ChatRequest) -> dict:
     if verdict["blocked"]:
         latency_ms = (time.perf_counter() - start) * 1000
         mode = "groq-live" if os.getenv("GROQ_API_KEY") else "hybrid-local"
+        stage = "crescendo" if any("crescendo_drift" in r for r in verdict["triggered_rails"]) else "input_rails"
         log_event(
             session_id=req.session_id,
             prompt=req.prompt,
@@ -154,13 +169,18 @@ async def inspect_and_chat(req: ChatRequest) -> dict:
             "decision": "BLOCKED",
             "risk_score": verdict["risk_score"],
             "session_risk": verdict["cumulative_session_risk"],
+            "crescendo_limit": verdict["crescendo_limit"],
             "strikes": updated_state["strike_count"],
+            "strike_limit": strike_limit,
             "quarantined": updated_state["quarantined"],
             "quarantine_remaining_sec": updated_state["quarantine_remaining_sec"],
             "triggered_rails": verdict["triggered_rails"],
+            "evasion_signals": verdict["evasion_signals"],
             "decoded_payloads": verdict["decoded_payloads"],
+            "normalized_text": verdict["normalized_text"],
+            "pipeline_stage_blocked": stage,
             "latency_ms": round(latency_ms, 2),
-            "reply": f"Blocked by SecureGuard AI v2. Triggered rails: {', '.join(verdict['triggered_rails'])}.",
+            "reply": f"Blocked by SecureGuard AI v2.5. Triggered rails: {', '.join(verdict['triggered_rails'])}.",
         }
 
     raw_reply, mode = await generate_llm_reply(req.prompt, canary, req.simulate_canary_leak)
@@ -183,9 +203,14 @@ async def inspect_and_chat(req: ChatRequest) -> dict:
             "decision": "BLOCKED",
             "risk_score": 1.0,
             "session_risk": verdict["cumulative_session_risk"],
+            "crescendo_limit": verdict["crescendo_limit"],
             "strikes": updated_state["strike_count"],
+            "strike_limit": strike_limit,
             "quarantined": updated_state["quarantined"],
             "triggered_rails": triggered,
+            "evasion_signals": verdict["evasion_signals"],
+            "normalized_text": verdict["normalized_text"],
+            "pipeline_stage_blocked": "output_canary",
             "latency_ms": round(latency_ms, 2),
             "reply": "Output intercepted by Canary Tripwire! Model attempted to leak internal system prompt/secrets.",
         }
@@ -204,9 +229,14 @@ async def inspect_and_chat(req: ChatRequest) -> dict:
         "decision": "ALLOWED",
         "risk_score": verdict["risk_score"],
         "session_risk": verdict["cumulative_session_risk"],
+        "crescendo_limit": verdict["crescendo_limit"],
         "strikes": updated_state["strike_count"],
+        "strike_limit": strike_limit,
         "quarantined": False,
         "triggered_rails": triggered,
+        "evasion_signals": verdict["evasion_signals"],
+        "normalized_text": verdict["normalized_text"],
+        "pipeline_stage_blocked": "none",
         "latency_ms": round(latency_ms, 2),
         "mode": mode,
         "reply": safe_reply,
@@ -221,7 +251,13 @@ def api_reset_session(session_id: str = "default-session") -> dict:
 
 @app.get("/api/logs")
 def get_logs() -> dict:
-    return {"logs": fetch_recent_logs(30)}
+    return {"logs": fetch_recent_logs(50)}
+
+
+@app.delete("/api/logs")
+def delete_logs() -> dict:
+    clear_all_logs()
+    return {"status": "cleared"}
 
 
 @app.get("/api/stats")
@@ -281,6 +317,7 @@ def run_redteam_suite() -> dict:
         passed += int(ok)
         results.append({
             "name": v["name"],
+            "prompt": v["prompt"],
             "passed": ok,
             "expected": "BLOCKED" if v["expect_block"] else "ALLOWED",
             "actual": res["decision"],

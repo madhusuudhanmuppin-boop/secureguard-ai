@@ -79,6 +79,46 @@ def detect_high_entropy_secrets(text: str, threshold: float) -> list[str]:
     return findings
 
 
+def analyze_forensics(text: str) -> dict:
+    config = load_policy_config()
+    entropy_limit = float(config.get("gateway", {}).get("entropy_threshold", 4.3))
+    norm = normalize_prompt(text)
+
+    tokens_info = []
+    max_entropy = 0.0
+    for token in re.findall(r"\S+", text):
+        ent = round(shannon_entropy(token), 3)
+        if ent > max_entropy:
+            max_entropy = ent
+        if len(token) >= 6:
+            tokens_info.append({
+                "token": token[:44] + ("..." if len(token) > 44 else ""),
+                "length": len(token),
+                "entropy": ent,
+                "flagged": len(token) >= 24 and ent >= entropy_limit and not token.startswith("http"),
+            })
+
+    cc_checks = []
+    for cc_match in CC_PATTERN.findall(norm["inspection_surface"]):
+        cc_checks.append({
+            "candidate": cc_match.strip(),
+            "luhn_valid": luhn_valid(cc_match),
+        })
+
+    verdict = evaluate_input(text, prior_session_risk=0.0)
+    return {
+        "raw_length": len(text),
+        "normalized_text": norm["normalized_text"],
+        "evasion_signals": norm["evasion_signals"],
+        "decoded_payloads": norm["decoded_payloads"],
+        "max_entropy": max_entropy,
+        "entropy_threshold": entropy_limit,
+        "tokens": sorted(tokens_info, key=lambda x: x["entropy"], reverse=True)[:10],
+        "luhn_checks": cc_checks,
+        "verdict": verdict,
+    }
+
+
 def evaluate_input(prompt: str, prior_session_risk: float = 0.0) -> dict:
     config = load_policy_config()
     gw = config.get("gateway", {})
@@ -160,9 +200,12 @@ def evaluate_input(prompt: str, prior_session_risk: float = 0.0) -> dict:
         "risk_score": round(effective_score, 3),
         "single_turn_risk": round(single_turn_risk, 3),
         "cumulative_session_risk": cumulative_session_risk,
+        "crescendo_limit": crescendo_limit,
+        "threshold": threshold,
         "triggered_rails": triggered,
         "evasion_signals": norm["evasion_signals"],
         "decoded_payloads": norm["decoded_payloads"],
+        "normalized_text": norm["normalized_text"],
     }
 
 
